@@ -36,8 +36,8 @@ void layernorm_forward_cpu(float* out, const float* inp,
                                           const float* weight, const float* bias,
                                           int rows, int C, float eps) {
     for (int r = 0; r < rows; r++) {
-        const float* x = inp + static_cast<std::size_t>(r) * C;
-        float* y = out + static_cast<std::size_t>(r) * C;
+        const float* x = inp + r * C;
+        float* y = out + r * C;
         float mean = 0.0f;
         for (int c = 0; c < C; c++) mean += x[c];
         mean /= static_cast<float>(C);
@@ -57,8 +57,8 @@ void layernorm_forward_cpu(float* out, const float* inp,
 // Numerically-stable row-wise softmax (rows x C).
 void softmax_forward_cpu(float* out, const float* inp, int rows, int C) {
     for (int r = 0; r < rows; r++) {
-        const float* x = inp + static_cast<std::size_t>(r) * C;
-        float* y = out + static_cast<std::size_t>(r) * C;
+        const float* x = inp + r * C;
+        float* y = out + r * C;
         float maxv = x[0];
         for (int c = 1; c < C; c++) if (x[c] > maxv) maxv = x[c];
         float sum = 0.0f;

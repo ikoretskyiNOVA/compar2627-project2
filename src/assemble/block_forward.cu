@@ -70,14 +70,14 @@ static float *host_alloc(std::size_t n) {
 // ----------------------------------------------------------------------
 static Params make_host_params() {
     Params h{
-        host_alloc(static_cast<std::size_t>(ROWS) * C),
+        host_alloc(ROWS * C),
         host_alloc(C),
         host_alloc(C),
-        host_alloc(static_cast<std::size_t>(3) * C * C),
+        host_alloc(3 * C * C),
         host_alloc(C * C),
         host_alloc(C),
         host_alloc(C),
-        host_alloc(static_cast<std::size_t>(FFN) * C),
+        host_alloc(FFN * C),
         host_alloc(C * FFN)
     };
 
@@ -119,19 +119,19 @@ struct GpuBuffers {
 
 static GpuBuffers make_gpu_buffers() {
     GpuBuffers b{
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * 3 * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * FFN),
-        device_alloc(static_cast<std::size_t>(ROWS) * FFN),
-        device_alloc(static_cast<std::size_t>(ROWS) * C),
-        device_alloc(static_cast<std::size_t>(ROWS) * C)
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * 3 * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * FFN),
+        device_alloc(ROWS * FFN),
+        device_alloc(ROWS * C),
+        device_alloc(ROWS * C)
     };
     return b;
 }
@@ -178,14 +178,14 @@ static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, con
 // host<->device transfers and the warm-up pass are excluded.
 static void run_gpu(int version, const Params &h, float *out) {
     Params d{
-        to_device(h.x, static_cast<std::size_t>(ROWS) * C),
+        to_device(h.x, ROWS * C),
         to_device(h.ln1_w, C),
         to_device(h.ln1_b, C),
-        to_device(h.qkv_w, static_cast<std::size_t>(3) * C * C),
+        to_device(h.qkv_w, 3 * C * C),
         to_device(h.attn_proj_w, C * C),
         to_device(h.ln2_w, C),
         to_device(h.ln2_b, C),
-        to_device(h.ffn1_w, static_cast<std::size_t>(FFN) * C),
+        to_device(h.ffn1_w, FFN * C),
         to_device(h.ffn2_w, C * FFN)
     };
     GpuBuffers b = make_gpu_buffers();
@@ -208,7 +208,7 @@ static void run_gpu(int version, const Params &h, float *out) {
     CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));
     printf("GPU (version %d): %.4f ms/forward pass (avg over %d)\n", version, ms / GPU_REPS, GPU_REPS);
 
-    CUDA_CHECK(cudaMemcpy(out, b.resid2, static_cast<std::size_t>(ROWS) * C * sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(out, b.resid2, ROWS * C * sizeof(float), cudaMemcpyDeviceToHost));
 
     CUDA_CHECK(cudaEventDestroy(start));
     CUDA_CHECK(cudaEventDestroy(stop));
@@ -227,25 +227,25 @@ static void run_gpu(int version, const Params &h, float *out) {
 // CPU baseline. Result written to `out` (ROWS*C floats).
 // ----------------------------------------------------------------------
 static void cpu_forward(const Params &h, float *out) {
-    float *ln1_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *qkv = host_alloc(static_cast<std::size_t>(ROWS) * 3 * C);
-    float *q = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *k = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *v = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *attn_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *attn_proj_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *resid1 = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *ln2_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
-    float *ffn1_out = host_alloc(static_cast<std::size_t>(ROWS) * FFN);
-    float *gelu_out = host_alloc(static_cast<std::size_t>(ROWS) * FFN);
-    float *ffn2_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
+    float *ln1_out = host_alloc(ROWS * C);
+    float *qkv = host_alloc(ROWS * 3 * C);
+    float *q = host_alloc(ROWS * C);
+    float *k = host_alloc(ROWS * C);
+    float *v = host_alloc(ROWS * C);
+    float *attn_out = host_alloc(ROWS * C);
+    float *attn_proj_out = host_alloc(ROWS * C);
+    float *resid1 = host_alloc(ROWS * C);
+    float *ln2_out = host_alloc(ROWS * C);
+    float *ffn1_out = host_alloc(ROWS * FFN);
+    float *gelu_out = host_alloc(ROWS * FFN);
+    float *ffn2_out = host_alloc(ROWS * C);
 
     layernorm_forward_cpu(ln1_out, h.x, h.ln1_w, h.ln1_b, ROWS, C, EPS);
     linear_forward_cpu(qkv, ln1_out, h.qkv_w, ROWS, C, 3 * C);
     for (int r = 0; r < ROWS; r++) {
-        std::copy_n(qkv + static_cast<std::size_t>(r) * 3 * C + 0 * C, C, q + static_cast<std::size_t>(r) * C);
-        std::copy_n(qkv + static_cast<std::size_t>(r) * 3 * C + 1 * C, C, k + static_cast<std::size_t>(r) * C);
-        std::copy_n(qkv + static_cast<std::size_t>(r) * 3 * C + 2 * C, C, v + static_cast<std::size_t>(r) * C);
+        std::copy_n(qkv + r * 3 * C + 0 * C, C, q + r * C);
+        std::copy_n(qkv + r * 3 * C + 1 * C, C, k + r * C);
+        std::copy_n(qkv + r * 3 * C + 2 * C, C, v + r * C);
     }
     attention_forward_cpu(attn_out, q, k, v, B, T, NH, HS);
     linear_forward_cpu(attn_proj_out, attn_out, h.attn_proj_w, ROWS, C, C);
@@ -278,7 +278,7 @@ int main(int argc, char **argv) {
     // Keep the pipeline inputs reproducible; the fixed seed is intentional.
     std::srand(1234); // NOLINT(cert-msc51-cpp)
     Params h = make_host_params();
-    float *ref_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
+    float *ref_out = host_alloc(ROWS * C);
     int ok = 1;
 
     if (device == "cpu") {
@@ -289,7 +289,7 @@ int main(int argc, char **argv) {
         printf("CPU: %.4f ms/forward pass\n", ms);
     }
     else {
-        float *gpu_out = host_alloc(static_cast<std::size_t>(ROWS) * C);
+        float *gpu_out = host_alloc(ROWS * C);
         run_gpu(version, h, gpu_out);
 
         // Correctness check against the CPU reference (untimed).

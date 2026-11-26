@@ -12,6 +12,23 @@ The project has two parts:
    one transformer block (`block_forward.cu`), which chains your kernels
    with cuBLAS matrix multiplications.
 
+## Requirements
+
+* NVIDIA GPU: you may use the cluster or your own hardware (if you have an NIVIDIA card).
+* CUDA Toolkit
+* C++ compiler
+* CMake 3.18 or higher
+
+## Installation
+
+Clone the Google Test repository
+
+```
+git submodule update --init
+```
+
+and launch the compilation via Cmake.
+
 ## Layout
 
 ```

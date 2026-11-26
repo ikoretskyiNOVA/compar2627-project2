@@ -1,5 +1,4 @@
 #include <cstdio>
-#include <cstdlib>
 #include <gtest/gtest.h>
 
 #include "project.h"
@@ -50,7 +49,7 @@ static void residual_forward_test(const int version) {
 
 
 TEST(ResidualForward, V1) {
-    auto version = 1;
+    constexpr auto version = 1;
     residual_forward_test(version);
 }
 
