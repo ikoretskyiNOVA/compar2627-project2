@@ -53,3 +53,7 @@ TEST(ResidualForward, V1) {
     residual_forward_test(version);
 }
 
+TEST(ResidualForward, V2) {
+    constexpr auto version = 2;
+    residual_forward_test(version);
+}

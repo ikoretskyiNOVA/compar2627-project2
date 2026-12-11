@@ -1,6 +1,7 @@
 #include "project.h"
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 
 // Returns 1 (pass) if the max abs diff between actual/expected is within
@@ -13,6 +14,8 @@ int check_tensor(const float* actual, const float* expected, int n,
     int argmax = 0;
     for (int i = 0; i < n; i++) {
         float d = std::fabs(actual[i] - expected[i]);
+        // A NaN would otherwise fail the comparison below and hide a bad result.
+        if (!std::isfinite(d)) d = std::numeric_limits<float>::infinity();
         if (d > maxdiff) { maxdiff = d; argmax = i; }
     }
     const int pass = maxdiff <= tol;

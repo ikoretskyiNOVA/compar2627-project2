@@ -1,3 +1,12 @@
 /cmake-build-*
 /bin/*
 .idea/
+
+# Local benchmarks, profiler captures and build products.
+/measurements/
+/build/
+*.nsys-rep
+*.ncu-rep
+/report/*.log
+/report/*.aux
+/report/*.out

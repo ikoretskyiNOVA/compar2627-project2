@@ -1,20 +1,10 @@
-// Pipeline for one pre-LN transformer block, GPT-2/llm.c style
-// (causal self-attention, not a bidirectional/BERT-style encoder):
-//
-//   LN1 -> QKV projection (cuBLAS) -> attention -> output projection (cuBLAS)
-//       -> residual add -> LN2 -> FFN (linear -> GELU -> linear, cuBLAS + gelu kernel)
-//       -> residual add
-//
-// This links against the kernel launcher functions declared in
-// project.h. Once you've implemented and validated your optimized kernels
-// individually, swap them in here by changing the version argument.
-//
-// Usage: block_forward [version] [gpu|cpu]
-//   version  kernel version passed to every launcher (default 1)
-//   gpu      (default) time the GPU forward pass, then check its output
-//            against the CPU reference chain (the check is not timed)
-//   cpu      time the CPU reference chain only (the baseline for speedups)
-
+/**
+ * @file
+ * @brief Benchmark a pre-LayerNorm transformer block and verify it against the CPU.
+ *
+ * Usage: @c block_forward followed by optional version, device and pipeline arguments.
+ * The device selects CPU timing or GPU timing with an untimed CPU comparison.
+ */
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -35,6 +25,11 @@ static constexpr float EPS = 1e-5f;
 // Number of timed GPU forward passes (after one untimed warm-up pass,
 // which absorbs one-off costs such as cuBLAS initialization).
 static constexpr int GPU_REPS = 10;
+
+/**
+ * @brief Choose direct QKV copies, asynchronous copies, or CUDA graph replay.
+ */
+enum class Pipeline { Baseline, Async, Graph };
 
 // Input and weights, shared by the GPU and CPU pipelines.
 namespace {
@@ -144,10 +139,17 @@ static void free_gpu_buffers(const GpuBuffers &b) {
     for (float *p: all) CUDA_CHECK(cudaFree(p));
 }
 
-// One forward pass on the GPU. Input and weights in `d` (device
-// pointers); result left in b.resid2. Does not end with a device
-// synchronization: callers must synchronize before reading the result.
-static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, const GpuBuffers &b) {
+/**
+ * @brief Enqueue one transformer block on the per-thread CUDA stream.
+ * @param[in] version Kernel implementation used by each custom launcher.
+ * @param[in] cublas Handle bound to the same stream as the kernels.
+ * @param[in] d Device input and weights.
+ * @param[in,out] b Device workspace holding the final output in b.resid2.
+ * @param[in] pipeline Submission mode controlling the QKV copies.
+ * @note Synchronize the stream before reading the result on the host.
+ */
+static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, const GpuBuffers &b,
+                        Pipeline pipeline) {
     layernorm_forward(version, b.ln1_out, d.x, d.ln1_w, d.ln1_b, ROWS, C, EPS);
     linear_forward_cublas(cublas, b.qkv, b.ln1_out, d.qkv_w, ROWS, C, 3 * C);
 
@@ -155,12 +157,21 @@ static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, con
     // expects each of Q/K/V as its own contiguous [ROWS, C] buffer, so pull
     // the three C-wide column slices out with a strided 2D device-to-device
     // copy (src pitch 3*C floats/row, dst pitch C floats/row).
-    CUDA_CHECK(cudaMemcpy2D(b.q, C * sizeof(float), b.qkv + 0 * C, 3 * C * sizeof(float),
-                            C * sizeof(float), ROWS, cudaMemcpyDeviceToDevice));
-    CUDA_CHECK(cudaMemcpy2D(b.k, C * sizeof(float), b.qkv + 1 * C, 3 * C * sizeof(float),
-                            C * sizeof(float), ROWS, cudaMemcpyDeviceToDevice));
-    CUDA_CHECK(cudaMemcpy2D(b.v, C * sizeof(float), b.qkv + 2 * C, 3 * C * sizeof(float),
-                            C * sizeof(float), ROWS, cudaMemcpyDeviceToDevice));
+    // Queue all three slices before attention on the same stream. Stream order
+    // also keeps the copies behind the cuBLAS projection during graph replay.
+    float* destinations[] = {b.q, b.k, b.v};
+    constexpr size_t width = C * sizeof(float);
+    for (int slice = 0; slice < 3; ++slice) {
+        const float* source = b.qkv + slice * C;
+        if (pipeline == Pipeline::Baseline) {
+            CUDA_CHECK(cudaMemcpy2D(destinations[slice], width, source, 3 * width,
+                                    width, ROWS, cudaMemcpyDeviceToDevice));
+        } else {
+            CUDA_CHECK(cudaMemcpy2DAsync(destinations[slice], width, source, 3 * width,
+                                         width, ROWS, cudaMemcpyDeviceToDevice,
+                                         cudaStreamPerThread));
+        }
+    }
 
     attention_forward(version, b.attn_out, b.q, b.k, b.v, B, T, NH, HS);
     linear_forward_cublas(cublas, b.attn_proj_out, b.attn_out, d.attn_proj_w, ROWS, C, C);
@@ -172,11 +183,18 @@ static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, con
     residual_forward(version, b.resid2, b.resid1, b.ffn2_out, ROWS * C);
 }
 
-// Copies the inputs to the device, times the GPU forward pass and copies
-// the result back into `out` (ROWS*C floats). The timed region is the
-// forward pass only (device input -> device output): allocation, the
-// host<->device transfers and the warm-up pass are excluded.
-static void run_gpu(int version, const Params &h, float *out) {
+/**
+ * @brief Measure device-resident forward passes and copy back the final output.
+ *
+ * Allocation, host transfers, warm-up and graph construction precede or follow
+ * the CUDA event interval. Graph mode measures replay on fixed buffers.
+ *
+ * @param[in] version Kernel implementation to benchmark.
+ * @param[in] pipeline Direct, asynchronous or graph submission.
+ * @param[in] h Host input and weights.
+ * @param[out] out Host buffer for ROWS times C output values.
+ */
+static void run_gpu(int version, Pipeline pipeline, const Params &h, float *out) {
     Params d{
         to_device(h.x, ROWS * C),
         to_device(h.ln1_w, C),
@@ -191,18 +209,42 @@ static void run_gpu(int version, const Params &h, float *out) {
     GpuBuffers b = make_gpu_buffers();
 
     cublasHandle_t cublas;
-    cublasCreate(&cublas);
+    // The build uses per-thread default streams for implicit kernel launches.
+    // Bind cuBLAS to that stream so capture includes every projection.
+    if (cublasCreate(&cublas) != CUBLAS_STATUS_SUCCESS ||
+        cublasSetStream(cublas, cudaStreamPerThread) != CUBLAS_STATUS_SUCCESS) {
+        std::cerr << "Failed to initialize cuBLAS on the pipeline stream\n";
+        std::exit(EXIT_FAILURE);
+    }
 
-    // Warm-up (untimed).
-    gpu_forward(version, cublas, d, b);
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // Warm up cuBLAS before capture and exclude graph construction from timing.
+    gpu_forward(version, cublas, d, b, pipeline);
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t executable = nullptr;
+    if (pipeline == Pipeline::Graph) {
+        CUDA_CHECK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeThreadLocal));
+        gpu_forward(version, cublas, d, b, pipeline);
+        CUDA_CHECK(cudaStreamEndCapture(cudaStreamPerThread, &graph));
+        // Replay uses the device addresses captured above. Keep the buffers alive
+        // through the last timed launch and pay first-launch overhead here.
+        CUDA_CHECK(cudaGraphInstantiate(&executable, graph, nullptr, nullptr, 0));
+        CUDA_CHECK(cudaGraphLaunch(executable, cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    }
 
     cudaEvent_t start, stop;
     CUDA_CHECK(cudaEventCreate(&start));
     CUDA_CHECK(cudaEventCreate(&stop));
-    CUDA_CHECK(cudaEventRecord(start));
-    for (int i = 0; i < GPU_REPS; i++) gpu_forward(version, cublas, d, b);
-    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventRecord(start, cudaStreamPerThread));
+    for (int i = 0; i < GPU_REPS; ++i) {
+        if (pipeline == Pipeline::Graph) {
+            CUDA_CHECK(cudaGraphLaunch(executable, cudaStreamPerThread));
+        } else {
+            gpu_forward(version, cublas, d, b, pipeline);
+        }
+    }
+    CUDA_CHECK(cudaEventRecord(stop, cudaStreamPerThread));
     CUDA_CHECK(cudaEventSynchronize(stop));
     float ms = 0;
     CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));
@@ -212,6 +254,10 @@ static void run_gpu(int version, const Params &h, float *out) {
 
     CUDA_CHECK(cudaEventDestroy(start));
     CUDA_CHECK(cudaEventDestroy(stop));
+    if (pipeline == Pipeline::Graph) {
+        CUDA_CHECK(cudaGraphExecDestroy(executable));
+        CUDA_CHECK(cudaGraphDestroy(graph));
+    }
     cublasDestroy(cublas);
     free_gpu_buffers(b);
     float *params[] = {
@@ -264,16 +310,21 @@ static void cpu_forward(const Params &h, float *out) {
 }
 
 static void usage(const char *prog) {
-    std::cerr << "Usage: " << prog << " [version] [gpu|cpu]" << std::endl;
+    std::cerr << "Usage: " << prog << " [version] [gpu|cpu] [baseline|async|graph]" << std::endl;
     std::exit(1);
 }
 
 int main(int argc, char **argv) {
-    if (argc > 3) usage(argv[0]);
+    if (argc > 4) usage(argv[0]);
     const int version = (argc > 1) ? std::stoi(argv[1]) : 1;
     std::string device = (argc > 2) ? argv[2] : "gpu";
     std::transform(device.begin(), device.end(), device.begin(), ::tolower);
     if (device != "gpu" && device != "cpu") usage(argv[0]);
+    const std::string mode = (argc > 3) ? argv[3] : "baseline";
+    Pipeline pipeline = Pipeline::Baseline;
+    if (mode == "async") pipeline = Pipeline::Async;
+    else if (mode == "graph") pipeline = Pipeline::Graph;
+    else if (mode != "baseline") usage(argv[0]);
 
     // Keep the pipeline inputs reproducible; the fixed seed is intentional.
     std::srand(1234); // NOLINT(cert-msc51-cpp)
@@ -290,7 +341,7 @@ int main(int argc, char **argv) {
     }
     else {
         float *gpu_out = host_alloc(ROWS * C);
-        run_gpu(version, h, gpu_out);
+        run_gpu(version, pipeline, h, gpu_out);
 
         // Correctness check against the CPU reference (untimed).
         // Looser tolerance than the per-kernel tests (1e-3/1e-4): floating-point

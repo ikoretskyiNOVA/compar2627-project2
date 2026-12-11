@@ -52,6 +52,7 @@ set_target_properties(reference PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
 add_subdirectory(third_party)
 include_directories(${GTEST_HOME}/googletest/include)
+enable_testing()
 add_subdirectory (test)
 
 ##############################################################
@@ -80,4 +81,7 @@ if(UNIX)
     target_link_libraries(reference PRIVATE m)
 endif()
 target_link_libraries(block_forward PRIVATE CUDA::cublas)
+# Put implicit kernel launches on the same capturable stream as cuBLAS.
+target_compile_options(block_forward PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--default-stream=per-thread>)
 set_target_properties(block_forward PROPERTIES EXCLUDE_FROM_ALL TRUE)
